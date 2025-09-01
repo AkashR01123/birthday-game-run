@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Raju & Akash — Birthday Run</title>
+<style>
+  html,body{height:100%;margin:0;background:#111;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,0.6)}
+  #ui { position: absolute; top: 16px; left: 16px; color: #f5f7fb; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+  #help { position: absolute; bottom: 12px; left: 12px; right:12px; text-align:center; color:#f1f3f6; font-size:14px; opacity:0.95 }
+  #share { position: absolute; top:16px; right:16px; color:#fff; }
+  button { padding:8px 12px; border-radius:8px; border:0; background:#2b6; color:#024; font-weight:700; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="540"></canvas>
+<div id="ui"></div>
+<div id="share"><button id="restart">Restart</button></div>
+<div id="help">Controls — Jump: Space / Up / J / Tap right • Crouch (hold): Down / S / Hold left</div>
+
+<script>
+/* Raju & Akash — Birthday Run (Web) 
+   Single-file HTML5 canvas game. Save as index.html and host.
+   Keyboard + touch controls. Mobile-friendly.
+*/
+
+(() => {
+  // --- Config ---
+  const CANVAS_W = 960, CANVAS_H = 540;
+  const GROUND_Y = Math.floor(CANVAS_H * 0.8);
+  const FPS = 60;
+  const GRAVITY = 2300;
+  const JUMP_VEL = -920;
+  const MAX_FALL = 1900;
+  const CROUCH_SCALE = 0.55;
+  const SCROLL_SPEED = 390;
+  const SPAWN_MIN = 0.75, SPAWN_MAX = 1.35;
+  const DISTANCE_TO_WIN = 1000;
+  const AKASH_AFTER_HITS = 3;
+  const HELP_DURATION = 6.0;
+
+  // Canvas
+  const cvs = document.getElementById('game');
+  const ctx = cvs.getContext('2d');
+
+  // UI
+  const ui = document.getElementById('ui');
+  const restartBtn = document.getElementById('restart');
+  restartBtn.onclick = () => { game.reset(); };
+
+  // Helper functions
+  const clamp = (x,a,b)=> x<a? a : x>b? b : x;
+  function rectIntersect(a,b){
+    return !(a.x2 < b.x1 || b.x2 < a.x1 || a.y2 < b.y1 || b.y2 < a.y1);
+  }
+  function textCentered(txt, y, size=20, color='#ecf3ff'){
+    ctx.fillStyle = color;
+    ctx.font = `${size}px system-ui, sans-serif`;
+    const w = ctx.measureText(txt).width;
+    ctx.fillText(txt, (CANVAS_W - w)/2, y);
+  }
+
+  // Colors & theme
+  const SKY_TOP = [85,110,210], SKY_BOTTOM = [200,220,255];
+  const HILL_FAR = 'rgb(60,95,135)', HILL_NEAR = 'rgb(70,110,150)';
+  const GROUND = 'rgb(78,92,104)';
+  const RAJU_BASE = 'rgb(100,175,255)', RAJU_SAD = 'rgb(85,90,210)';
+  const AKASH_BASE = 'rgb(130,235,130)';
+  const TOAST = '#fff0b0';
+  const SHIELD = '#b4ffb4';
+
+  // --- Entities ---
+  class Player {
+    constructor(name,x){
+      this.name = name;
+      this.x = x;
+      this.base_w = 46; this.base_h = 62;
+      this.w = this.base_w; this.h = this.base_h;
+      this.y = GROUND_Y - this.h;
+      this.vy = 0;
+      this.onGround = true;
+      this.sadTimer = 0;
+      this.shield = 0;
+      this.crouching = false;
+      // smooth crouch animation
+      this.targetH = this.base_h;
+      this.crouchSpeed = 12;
+    }
+    bbox(){ return {x1:Math.floor(this.x), y1:Math.floor(this.y), x2:Math.floor(this.x+this.w), y2:Math.floor(this.y+this.h)}; }
+    setCrouch(enable){
+      if(enable && this.onGround){
+        this.targetH = Math.floor(this.base_h * CROUCH_SCALE);
+        this.crouching = true;
+      } else {
+        this.targetH = this.base_h;
+        this.crouching = false;
+      }
+    }
+    jump(){
+      if(this.onGround && !this.crouching){
+        this.vy = JUMP_VEL;
+        this.onGround = false;
+      }
+    }
+    update(dt){
+      // smooth resize for crouch
+      if(this.h !== this.targetH){
+        const diff = this.targetH - this.h;
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), this.crouchSpeed * dt * 60);
+        this.h += step;
+        this.y -= step; // keep feet on ground
+      }
+
+      this.vy += GRAVITY * dt;
+      this.vy = clamp(this.vy, -9999, MAX_FALL);
+      this.y += this.vy * dt;
+      if(this.y + this.h >= GROUND_Y){
+        this.y = GROUND_Y - this.h; this.vy = 0; this.onGround = true;
+      } else {
+        this.onGround = false;
+      }
+      this.sadTimer = Math.max(0, this.sadTimer - dt);
+      this.shield = Math.max(0, this.shield - dt);
+    }
+    draw(ctx){
+      const x1 = Math.floor(this.x), y1 = Math.floor(this.y), x2 = Math.floor(this.x + this.w), y2 = Math.floor(this.y + this.h);
+      // Avatar shapes: Raju = circle, Akash drawn separately
+      // body
+      const baseCol = (this.sadTimer>0) ? RAJU_SAD : RAJU_BASE;
+      // draw rounded rectangle body
+      roundRect(ctx, x1, y1, x2-x1, y2-y1, 12, baseCol);
+      // small badge heart
+      drawHeart(ctx, x1 + Math.floor((x2-x1)/2), y1 + Math.floor((y2-y1)/2), 10, 'rgb(90,70,210)');
+      // shadow
+      ellipse(ctx, x1 + Math.floor((x2-x1)/2), GROUND_Y + 6, Math.max(8, Math.floor((x2-x1)/2)), 5, 'rgba(20,25,28,1)');
+      // name
+      ctx.fillStyle = '#f0f6ff';
+      ctx.font = '14px system-ui';
+      ctx.fillText(this.name, x1, y1 - 8);
+      // shield overlay
+      if(this.shield > 0){
+        ctx.strokeStyle = SHIELD; ctx.lineWidth = 3;
+        ctx.strokeRect(x1 - 12, y1 - 12, (x2-x1) + 24, (y2-y1) + 24);
+      }
+    }
+  }
+
+  class Buddy {
+    constructor(name){
+      this.name = name; this.active = false;
+      this.x = -120; this.y = GROUND_Y - 60; this.w = 46; this.h = 60;
+      this.speed = 270; this.toastQueue = []; this.toastTimer = 0; this.currentToast = null;
+    }
+    start(startX=-120){
+      this.active = true; this.x = startX; this.toastQueue = [...AKASH_LINES]; this.toastTimer = 0; this.currentToast = null;
+    }
+    bbox(){ return {x1:this.x, y1:this.y, x2:this.x+this.w, y2:this.y+this.h}; }
+    update(dt, targetX){
+      if(!this.active) return;
+      if(targetX != null && this.x < targetX - 70) this.x += this.speed * dt;
+      if(this.toastTimer <= 0 && this.toastQueue.length){
+        this.currentToast = this.toastQueue.shift();
+        this.toastTimer = 2.0;
+      } else {
+        this.toastTimer = Math.max(0, this.toastTimer - dt);
+      }
+    }
+    draw(ctx){
+      if(!this.active) return;
+      const x1 = Math.floor(this.x), y1 = Math.floor(this.y), x2 = Math.floor(this.x + this.w), y2 = Math.floor(this.y + this.h);
+      const w = x2-x1, h = y2-y1;
+      // cape
+      ctx.fillStyle = 'rgb(90,190,100)';
+      ctx.beginPath(); ctx.moveTo(x1 - Math.floor(0.2*w), y1 + Math.floor(0.2*h));
+      ctx.lineTo(x1 + Math.floor(0.2*w), y1 + Math.floor(0.4*h)); ctx.lineTo(x1 - Math.floor(0.1*w), y2); ctx.closePath(); ctx.fill();
+      // body as diamond shape for Akash (but filled)
+      ctx.fillStyle = AKASH_BASE;
+      ctx.beginPath(); ctx.moveTo(x1 + Math.floor(0.2*w), y1 + Math.floor(0.3*h));
+      ctx.lineTo(x2 - Math.floor(0.2*w), y1 + Math.floor(0.3*h));
+      ctx.lineTo(x2 - Math.floor(0.1*w), y2); ctx.lineTo(x1 + Math.floor(0.1*w), y2); ctx.closePath(); ctx.fill();
+      // head
+      ctx.fillStyle = 'rgb(190,255,190)'; ctx.beginPath(); ctx.arc(x1 + Math.floor(w/2), y1 + Math.floor(0.15*h), Math.max(7,Math.floor(0.18*h)), 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle = 'rgb(80,120,80)'; ctx.lineWidth = 1; ctx.stroke();
+      // shadow
+      ellipse(ctx, x1 + Math.floor(w/2), GROUND_Y + 6, Math.max(8, Math.floor(w/2)), 5, 'rgba(20,25,28,1)');
+      // name
+      ctx.fillStyle = '#cfffe0'; ctx.font = '14px system-ui'; ctx.fillText(this.name, x1, y1 - 8);
+
+      // toast
+      if(this.currentToast && this.toastTimer > 0){
+        const msg = this.currentToast;
+        ctx.font = '16px system-ui';
+        const tw = ctx.measureText(msg).width;
+        const bx = Math.max(8, Math.min(CANVAS_W - tw - 18, x1 - 10));
+        const by = y1 - 44;
+        ctx.fillStyle = TOAST; roundRect(ctx, bx - 8, by - 28, tw + 16, 28, 8, TOAST);
+        ctx.strokeStyle = 'rgba(30,30,30,0.9)'; ctx.lineWidth=2; roundRectStroke(ctx, bx - 8, by - 28, tw + 16, 28, 8);
+        ctx.fillStyle = '#222'; ctx.fillText(msg, bx, by - 6);
+      }
+    }
+  }
+
+  class Obstacle {
+    constructor(x, kind){
+      this.kind = kind;
+      const spec = OBS_SPECS[kind];
+      this.w = spec.w; this.h = spec.h; this.color = spec.color;
+      if(kind === OBS_LOW){
+        this.x = x; this.y = GROUND_Y - Math.floor(this.h * 2.2);
+      } else {
+        this.x = x; this.y = GROUND_Y - this.h;
+      }
+      this.hit = false;
+    }
+    bbox(){ return {x1:this.x, y1:this.y, x2:this.x+this.w, y2:this.y+this.h}; }
+    update(dt, speed){ this.x -= speed * dt; }
+    draw(ctx){
+      const x1 = Math.floor(this.x), y1 = Math.floor(this.y), x2 = Math.floor(this.x + this.w), y2 = Math.floor(this.y + this.h);
+      // ground shadow
+      ellipse(ctx, x1 + Math.floor((x2-x1)/2), GROUND_Y + 6, Math.max(6, Math.floor((x2-x1)/2)), 5, 'rgba(30,35,40,1)');
+      roundRect(ctx, x1, y1, x2-x1, y2-y1, 8, this.color);
+      if(this.kind === OBS_LOW){
+        ctx.fillStyle = 'rgb(60,90,120)'; ctx.fillRect(x1, y2, x2-x1, 10);
+      }
+    }
+  }
+
+  // Obstacle specs & types
+  const OBS_TALL = 0, OBS_MED = 1, OBS_LOW = 2;
+  const OBS_SPECS = {
+    0: {w:50,h:88,color:'rgb(70,195,255)'},
+    1: {w:60,h:66,color:'rgb(80,210,240)'},
+    2: {w:120,h:40,color:'rgb(60,170,230)'}
+  };
+
+  // Messages
+  const ADVICE = [
+    "Heads up watch the timing.",
+    "Small stumbles dont define you.",
+    "Steady pace. You have got this.",
+    "Adjust, breathe, and try again."
+  ];
+  const AKASH_LINES = [
+    "Raju, I am here for you.",
+    "mainu tenu will cross every hurdle together.",
+    "Take it step by step, imagine losing this.",
+    "You are  stronger than the struggle my lil bodybuilder."
+  ];
+  const SUCCESS_LINES = [
+    "Mission accomplished yay",
+    "you will overcome every challenge in life just like this.",
+    "I will always be by your side no matter what.",
+    "Happy Birthday, Raju Love you",
+    "P.S. The gifts are chotu, but they come from the heart."
+  ];
+
+  // Utilities to draw shapes
+  function roundRect(ctx,x,y,w,h,r,color){ ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.fill(); }
+  function roundRectStroke(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.stroke(); }
+  function drawHeart(ctx,cx,cy,size,color){ const r = Math.max(2, Math.floor(size/3)); ctx.fillStyle=color; ctx.beginPath(); ctx.arc(cx-r,cy-r,r,0,Math.PI*2); ctx.arc(cx+r,cy-r,r,0,Math.PI*2); ctx.moveTo(cx-2*r,cy-r); ctx.lineTo(cx,cy+2*r); ctx.lineTo(cx+2*r,cy-r); ctx.fill(); }
+  function drawHeart(ctx,cx,cy,size,color){ const r = Math.max(2, Math.floor(size/3)); ctx.fillStyle=color; ctx.beginPath(); ctx.arc(cx-r,cy-r,r,0,Math.PI*2); ctx.arc(cx+r,cy-r,r,0,Math.PI*2); ctx.moveTo(cx-2*r,cy-r); ctx.lineTo(cx,cy+2*r); ctx.lineTo(cx+2*r,cy-r); ctx.fill(); }
+  function ellipse(ctx,cx,cy,rx,ry,color){ ctx.fillStyle=color; ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2); ctx.fill(); }
+
+  // --- Background drawing helpers ---
+  function drawGradientSky(ctx, t){
+    // t in [0..1] chooses between top and bottom color
+    const rows = GROUND_Y;
+    // create simple vertical gradient
+    const g = ctx.createLinearGradient(0,0,0,GROUND_Y);
+    g.addColorStop(0, `rgb(${SKY_TOP[0]},${SKY_TOP[1]},${SKY_TOP[2]})`);
+    g.addColorStop(1, `rgb(${SKY_BOTTOM[0]},${SKY_BOTTOM[1]},${SKY_BOTTOM[2]})`);
+    ctx.fillStyle = g; ctx.fillRect(0,0,CANVAS_W,GROUND_Y);
+  }
+
+  function drawHills(ctx, timeS){
+    // far
+    ctx.fillStyle = HILL_FAR;
+    ctx.beginPath();
+    for(let i=-1;i<26;i++){
+      const x = i*50 - (timeS * 30) % 50;
+      const y = GROUND_Y - 40 - 20*Math.sin(0.12*(i)) - 18*Math.sin(0.04*(i));
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(CANVAS_W+10, CANVAS_H+10); ctx.lineTo(-10, CANVAS_H+10); ctx.fill();
+    // near
+    ctx.fillStyle = HILL_NEAR; ctx.beginPath();
+    for(let i=-1;i<26;i++){
+      const x = i*50 - (timeS * 60) % 50;
+      const y = GROUND_Y - 22 - 20*Math.sin(0.12*(i+2)) - 26*Math.sin(0.04*(i+1));
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(CANVAS_W+10, CANVAS_H+10); ctx.lineTo(-10, CANVAS_H+10); ctx.fill();
+  }
+
+  // Day-night cycle values
+  let timeOfCycle = 0; // 0..600
+  const CYCLE_LENGTH = 600; // ticks (not seconds) but scaled by dt
+  let lastTime = performance.now();
+
+  // Game object
+  const game = {
+    state: 0, // 0 start, 1 run, 2 help, 3 win
+    raj: new Player('Raju', 170),
+    aka: new Buddy('Akash'),
+    obstacles: [],
+    spawn_t: 0,
+    distance: 0,
+    hits: 0,
+    helpStarted: false,
+    scrollSpeed: SCROLL_SPEED,
+    adviceQueue: [...ADVICE],
+    adviceTimer: 0,
+    currentAdvice: null,
+    reset(){
+      this.state = 0; this.raj = new Player('Raju',170); this.aka = new Buddy('Akash');
+      this.obstacles = []; this.spawn_t = 0; this.distance = 0; this.hits = 0; this.helpStarted = false;
+      this.scrollSpeed = SCROLL_SPEED; this.adviceQueue = [...ADVICE]; this.adviceTimer = 0; this.currentAdvice = null;
+      timeOfCycle = 0;
+    },
+    spawnObstacle(){
+      const kinds = [OBS_TALL,OBS_MED,OBS_LOW];
+      const weights = [0.45,0.30,0.25];
+      // sample weighted
+      const r = Math.random();
+      let s=0, idx=0;
+      for(let i=0;i<kinds.length;i++){ s += weights[i]; if(r<=s){ idx=i; break; } }
+      const kind = kinds[idx];
+      const x = CANVAS_W + Math.floor(Math.random()*60 + 20);
+      this.obstacles.push(new Obstacle(x, kind));
+    },
+    update(dt, jumpPressed, crouchDown){
+      if(this.state===0){
+        if(jumpPressed){ this.state = 1; }
+        // still draw start screen
+        return;
+      }
+
+      this.raj.setCrouch(crouchDown);
+
+      if(this.state===1 || this.state===2){
+        if(jumpPressed) this.raj.jump();
+
+        let speed = this.scrollSpeed;
+        if(this.raj.sadTimer > 0) speed *= 0.82;
+        this.distance += speed * dt * 0.06;
+        this.distance = Math.min(this.distance, DISTANCE_TO_WIN);
+
+        this.spawn_t -= dt;
+        if(this.spawn_t <= 0){
+          this.spawn_t = SPAWN_MIN + Math.random()*(SPAWN_MAX-SPAWN_MIN);
+          this.spawnObstacle();
+        }
+
+        for(const o of this.obstacles) o.update(dt, speed);
+        this.obstacles = this.obstacles.filter(o => o.x + o.w > -20);
+
+        this.raj.update(dt);
+        if(this.state===2) this.aka.update(dt, this.raj.x + 110);
+
+        // collisions
+        const rbox = this.raj.bbox();
+        for(const obs of this.obstacles){
+          if(obs.hit) continue;
+          const ob = obs.bbox();
+          const a = {x1:rbox.x1, y1:rbox.y1, x2:rbox.x2, y2:rbox.y2};
+          const b = {x1:ob.x1, y1:ob.y1, x2:ob.x2, y2:ob.y2};
+          if(rectIntersect(a,b)){
+            if(this.raj.shield > 0){
+              obs.hit = true;
+            } else {
+              obs.hit = true; this.hits += 1; this.raj.sadTimer = 1.2;
+              if(this.hits < AKASH_AFTER_HITS){
+                if(this.adviceQueue.length){ this.currentAdvice = this.adviceQueue.shift(); this.adviceTimer = 2.0; }
+              }
+              if(!this.helpStarted && this.hits >= AKASH_AFTER_HITS){
+                this.state = 2; this.helpStarted = true; this.aka.start(); this.raj.shield = HELP_DURATION;
+              }
+            }
+          }
+        }
+
+        if(this.adviceTimer > 0){
+          this.adviceTimer -= dt;
+          if(this.adviceTimer <= 0) this.currentAdvice = null;
+        }
+
+        if(Math.floor(this.distance) >= DISTANCE_TO_WIN){
+          this.state = 3;
+        }
+      }
+    },
+    draw(ctx, t){
+      // background
+      // day-night sky color smooth based on timeOfCycle
+      const cyc = timeOfCycle / CYCLE_LENGTH; // 0..1
+      // pick sky color via interpolation day->sunset->night
+      const skyColor = getSkyColor(timeOfCycle);
+      ctx.fillStyle = skyColor;
+      ctx.fillRect(0,0,CANVAS_W,GROUND_Y);
+
+      drawHills(ctx, t*0.001);
+      // ground
+      ctx.fillStyle = GROUND; ctx.fillRect(0,GROUND_Y,CANVAS_W,CANVAS_H-GROUND_Y);
+
+      // sun/moon position
+      const angle = (timeOfCycle / CYCLE_LENGTH) * Math.PI * 2;
+      const sunX = Math.floor(CANVAS_W/2 + Math.cos(angle) * 300);
+      const sunY = Math.floor(CANVAS_H/2 - Math.sin(angle) * 200);
+      const moonX = Math.floor(CANVAS_W/2 + Math.cos(angle + Math.PI) * 300);
+      const moonY = Math.floor(CANVAS_H/2 - Math.sin(angle + Math.PI) * 200);
+
+      // draw sun or moon
+      if(timeOfCycle < CYCLE_LENGTH * 0.66){
+        // sun visible during day/sunset
+        ctx.fillStyle = 'rgb(255,223,0)'; ctx.beginPath(); ctx.arc(sunX,sunY,30,0,Math.PI*2); ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgb(220,220,220)'; ctx.beginPath(); ctx.arc(moonX,moonY,24,0,Math.PI*2); ctx.fill();
+      }
+
+      // clouds or stars
+      if(timeOfCycle < CYCLE_LENGTH * 0.66){
+        for(const c of clouds) drawCloud(ctx, c[0], c[1]);
+      } else {
+        for(const s of stars) { ctx.fillStyle = 'rgb(255,255,200)'; ctx.fillRect(s[0], s[1], 2, 2); }
+      }
+
+      // trees
+      for(const t of trees) drawTree(ctx, t[0], t[1]);
+
+      // obstacles
+      for(const o of this.obstacles) o.draw(ctx);
+
+      // players
+      // Draw Raju as circle avatar (with color change if sad)
+      // We'll draw Raju slightly different: circle head shape over body rectangle to be attractive
+      drawRaju(ctx, this.raj);
+      if((this.state === 2 || this.state === 1) && this.helpStarted) this.aka.draw(ctx);
+
+      // HUD
+      ctx.fillStyle = '#eff6ff'; ctx.font = '18px system-ui';
+      ctx.fillText(`Distance: ${Math.floor(this.distance)} m`, 18, 28);
+      ctx.fillText(`Hits: ${this.hits}`, 18, 56);
+      if(this.raj.shield > 0){ ctx.fillStyle = SHIELD; ctx.fillText(`Akash help: ${this.raj.shield.toFixed(1)}s`, 18, 84); }
+
+      if(this.currentAdvice){
+        const msg = this.currentAdvice;
+        ctx.font = '16px system-ui';
+        const tw = ctx.measureText(msg).width;
+        const bx = Math.floor((CANVAS_W - tw)/2);
+        const by = 58;
+        roundRect(ctx, bx - 10, by - 42, tw + 20, 34, 10, TOAST);
+        ctx.strokeStyle = 'rgba(40,40,40,0.9)'; ctx.lineWidth=2; roundRectStroke(ctx, bx - 10, by - 42, tw + 20, 34, 10);
+        ctx.fillStyle = '#222'; ctx.fillText(msg, bx, by -10);
+      }
+
+      // Title / start text
+      if(this.state === 0){
+        roundRect(ctx, (CANVAS_W-700)/2, (CANVAS_H-220)/2 - 40, 700, 220, 12, 'rgba(40,52,70,0.95)');
+        ctx.strokeStyle = 'rgba(100,118,140,0.95)'; ctx.lineWidth=2; roundRectStroke(ctx, (CANVAS_W-700)/2, (CANVAS_H-220)/2 - 40, 700, 220, 12);
+        ctx.fillStyle = '#ecf7ff';
+        textCentered(`${game.raj.name}'s Run`, (CANVAS_H-220)/2 + 26, 36);
+        textCentered('Jump: Space / Up / J   •   Crouch: Down / S (hold)', (CANVAS_H-220)/2 + 86, 18, '#e9f1ff');
+        textCentered('Avoid obstacles. Guidance arrives when truly needed.', (CANVAS_H-220)/2 + 128, 18, '#dfe9f7');
+      }
+
+      // Win screen
+      if(this.state === 3){
+        roundRect(ctx, (CANVAS_W-760)/2, (CANVAS_H-330)/2 - 20, 760, 330, 12, 'rgba(40,52,70,0.98)');
+        ctx.strokeStyle = 'rgba(100,118,140,0.98)'; ctx.lineWidth=2; roundRectStroke(ctx, (CANVAS_W-760)/2, (CANVAS_H-330)/2 - 20, 760, 330, 12);
+        let y = (CANVAS_H-330)/2 + 38;
+        ctx.fillStyle = '#f0f6ff';
+        ctx.font = '20px system-ui';
+        for(const line of SUCCESS_LINES){
+          textCentered(line, y, 20, '#f8fbff'); y += 36;
+        }
+        textCentered('Press Restart or close the tab to exit.', y + 8, 16, '#c8f0d6');
+      }
+    }
+  };
+
+  // draw functions used above
+  function drawCloud(ctx,x,y){
+    ctx.fillStyle='rgba(245,245,245,0.95)';
+    ctx.beginPath(); ctx.arc(x,y,20,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+22,y+6,25,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x-22,y+6,25,0,Math.PI*2); ctx.fill();
+  }
+  function drawTree(ctx,x,y){
+    ctx.fillStyle='rgb(101,67,33)'; ctx.fillRect(x+15,y,20,60);
+    ctx.fillStyle='rgb(0,128,0)'; ctx.beginPath(); ctx.arc(x+25,y,40,0,Math.PI*2); ctx.fill();
+  }
+  function drawRaju(ctx, p){
+    // draw rounded rect body
+    const x1 = Math.floor(p.x), y1 = Math.floor(p.y), w = Math.floor(p.w = p.w || p.base_w), h = Math.floor(p.h);
+    const baseCol = (p.sadTimer>0)? 'rgb(85,90,210)' : 'rgb(100,175,255)';
+    roundRect(ctx, x1, y1, w, h, 12, baseCol);
+    // top and bottom lines for style
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(x1+6,y1+6); ctx.lineTo(x1+w-6,y1+6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x1+6,y1+h-6); ctx.lineTo(x1+w-6,y1+h-6); ctx.stroke();
+    // head circle above center to be distinct
+    ctx.fillStyle = '#ffe6f0'; ctx.beginPath(); ctx.arc(x1 + Math.floor(w/2), y1 - 6, Math.max(10, Math.floor(w/4)), 0, Math.PI*2); ctx.fill();
+    // heart badge center
+    drawHeart(ctx, x1 + Math.floor(w/2), y1 + Math.floor(h/2), 14, 'rgb(160,60,200)');
+    // name
+    ctx.fillStyle = '#f0f6ff'; ctx.font = '14px system-ui'; ctx.fillText(p.name, x1, y1 - 20);
+    // shadow
+    ellipse(ctx, x1 + Math.floor(w/2), GROUND_Y + 6, Math.max(8, Math.floor(w/2)), 5, 'rgba(20,25,28,1)');
+    // shield box
+    if(p.shield > 0){
+      ctx.lineWidth=2; ctx.strokeStyle = SHIELD; ctx.strokeRect(x1 - 12, y1 - 12, w + 24, h + 24);
+    }
+  }
+
+  // --- Background instance data ---
+  const clouds = Array.from({length:6},()=>[Math.floor(Math.random()*(CANVAS_W-100)+50), Math.floor(Math.random()*140 + 30)]);
+  const trees = Array.from({length:5},()=>[Math.floor(Math.random()*(CANVAS_W-160)+40), GROUND_Y - 160]);
+  const stars = Array.from({length:60},()=>[Math.floor(Math.random()*CANVAS_W), Math.floor(Math.random()*220)]);
+
+  function getSkyColor(time){
+    // time 0..CYCLE_LENGTH
+    const t = time;
+    if(t < CYCLE_LENGTH*0.33){
+      return `rgb(${SKY_TOP[0]},${SKY_TOP[1]},${SKY_TOP[2]})`;
+    } else if(t < CYCLE_LENGTH*0.66){
+      // sunset blend
+      const f = (t - CYCLE_LENGTH*0.33) / (CYCLE_LENGTH*0.33);
+      const r = Math.round(SKY_TOP[0] * (1-f) + 252 * f);
+      const g = Math.round(SKY_TOP[1] * (1-f) + 141 * f);
+      const b = Math.round(SKY_TOP[2] * (1-f) + 89 * f);
+      return `rgb(${r},${g},${b})`;
+    } else {
+      return `rgb(25,25,112)`; // night
+    }
+  }
+
+  // Input handling (keyboard + mobile touch)
+  let keyState = {};
+  window.addEventListener('keydown', e=>{ keyState[e.key.toLowerCase()] = true; e.preventDefault && e.preventDefault(); });
+  window.addEventListener('keyup', e=>{ keyState[e.key.toLowerCase()] = false; });
+  // touch: left half = crouch (hold), right half = tap jump
+  cvs.addEventListener('touchstart', (ev)=>{
+    ev.preventDefault();
+    for(const t of ev.changedTouches){
+      const rect = cvs.getBoundingClientRect();
+      const x = t.clientX - rect.left;
+      if(x < rect.width/2) keyState['touch-crouch']=true;
+      else keyState['touch-jump']=true;
+    }
+  }, {passive:false});
+  cvs.addEventListener('touchend',(ev)=>{
+    ev.preventDefault();
+    keyState['touch-crouch']=false; keyState['touch-jump']=false;
+  }, {passive:false});
+
+  // main loop
+  let last = performance.now();
+  let accum = 0;
+  function loop(now){
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    accum += dt;
+
+    // Input mapping: detect jump pressed once per frame (space/up/j)
+    const jumpPressed = (keyState[' '] || keyState['arrowup'] || keyState['w'] || keyState['j'] || keyState['touch-jump']);
+    const crouchDown = (keyState['arrowdown'] || keyState['s'] || keyState['touch-crouch']);
+
+    // Update game at ~60 FPS with stable dt
+    game.update(dt, jumpPressed, crouchDown);
+
+    // increment cycle
+    timeOfCycle = (timeOfCycle + dt * 60) % CYCLE_LENGTH;
+
+    // draw
+    ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
+    game.draw(ctx, now);
+
+    // If in win state, show final affectionate message (heartfelt)
+    if(game.state === 3){
+      // After drawing the win panel, overlay a final message after a small delay
+      // We'll show it immediately inside the win screen (SUCCESS_LINES already rendered)
+      // For a more dramatic reveal you could animate — left simple here.
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  // Start
+  last = performance.now();
+  requestAnimationFrame(loop);
+
+  // Nice final message (also console copy)
+  console.log("Raju & Akash — Birthday Run loaded. Save as index.html and host (GitHub Pages / Netlify).");
+
+  // initial reset
+  game.reset();
+
+  // Expose game for debugging
+  window._birthdayRunGame = game;
+})();
+</script>
+</body>
+</html>
